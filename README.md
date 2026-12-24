@@ -1,18 +1,292 @@
-# RetailCore OMS MVP
-Java 21, Spring Boot 3.3.5, PostgreSQL, Flyway, Maven.
+# RetailCore Order Management System (OMS)
 
-## Run
-1. `docker compose up -d`
-2. `mvn spring-boot:run`
-3. Seed inventory using PostgreSQL, for example:
-   `INSERT INTO inventory VALUES ('11111111-1111-1111-1111-111111111111','22222222-2222-2222-2222-222222222222','33333333-3333-3333-3333-333333333333',10,0);`
-4. Create an order:
-   `curl -X POST http://localhost:8080/api/v1/orders -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-1' -d '{"customerId":"44444444-4444-4444-4444-444444444444","channel":"ONLINE","locationId":"33333333-3333-3333-3333-333333333333","items":[{"productId":"22222222-2222-2222-2222-222222222222","quantity":2}]}'`
-5. `GET /api/v1/orders/{id}` and `POST /api/v1/orders/{id}/cancel`.
+A Java Spring Boot learning project for managing products, stock, customers, and orders. This README is based on the supplied `Product`, `Inventory`, `Customer`, `Order`, `OrderItem`, and `OrderStatus` model classes.
 
-## Scope
-Implemented: transactional stock reservation, order creation/retrieval/cancellation, idempotency key uniqueness, Flyway schema.
-Not yet implemented: fulfilment routing, shipment tracking, Kafka outbox, authentication, monetary pricing, automated integration tests. This is a starter MVP, not production-ready.
+> **Documentation scope:** The supplied files are JPA entities and an enum, not controllers, request/response DTOs, services, `pom.xml`, or `application.yml`. The API paths and JSON below are **suggested examples**, not verified implemented endpoints. Adjust them to match your actual controller mappings and DTOs.
 
-## Known limitations
-Concurrent requests with the same idempotency key may result in a unique-key conflict instead of replay; payload mismatch detection is not implemented. Concurrent cancellations need an order-level lock to guarantee single release. Add these before production use.
+## Technology stack
+
+- Java and Spring Boot
+- Spring Data JPA / Hibernate (`jakarta.persistence`)
+- Jakarta Bean Validation
+- H2 database for local development
+- Lombok (used in Inventory, Order, and OrderItem)
+- Maven (if the project contains `pom.xml`)
+
+## Modules and database tables
+
+| Entity | Table | Key fields |
+|---|---|---|
+| Product | `product` | `productId`, `productName`, `sku`, `description`, `status`, `price`, `quantity` |
+| Inventory | `inventory` | `inventoryId`, `product`, `quantity`, `updatedAt`, `version` |
+| Customer | `customers` | `customerId`, `firstName`, `lastName`, `email`, `phoneNumber`, `address`, `status`, `createdAt`, `updatedAt` |
+| Order | `orders` | `orderId`, `customerId`, `orderDate`, `status`, `totalAmount`, `orderItems` |
+| OrderItem | `order_items` | `orderItemId`, `order`, `productId`, `quantity`, `price`, `subtotal` |
+
+### Relationships
+
+- **Product ↔ Inventory:** One-to-one. `inventory.product_id` is a required, unique foreign key referencing a product.
+- **Order → OrderItem:** One-to-many with cascading and orphan removal; each order item references an order using `order_id`.
+- **Order.customerId** and **OrderItem.productId** are scalar `Long` fields in the supplied classes, not JPA associations.
+- Both `Product.quantity` and `Inventory.quantity` exist. Decide which is the authoritative stock balance and keep any duplicated quantity synchronized.
+- `Inventory.version` uses optimistic locking (`@Version`).
+
+## H2 database configuration
+
+For local development, an example `src/main/resources/application.yml` is:
+
+```yaml
+spring:
+  application:
+    name: retailcore-oms
+  datasource:
+    url: jdbc:h2:mem:retailcoredb
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+```
+
+> This is a suggested development configuration, not a verified copy of your current application settings. An in-memory H2 database is reset when the application process stops. `ddl-auto: update` updates the schema while the process runs but does not make in-memory data persistent.
+
+### Open the H2 console
+
+1. Start the Spring Boot application.
+2. Open **http://localhost:8080/h2-console** (assuming port 8080).
+3. Enter:
+
+| Setting | Value |
+|---|---|
+| Driver Class | `org.h2.Driver` |
+| JDBC URL | `jdbc:h2:mem:retailcoredb` |
+| User Name | `sa` |
+| Password | *(leave blank)* |
+
+4. Click **Connect**.
+
+Example SQL to inspect the tables:
+
+```sql
+SELECT * FROM PRODUCT;
+SELECT * FROM INVENTORY;
+SELECT * FROM CUSTOMERS;
+SELECT * FROM ORDERS;
+SELECT * FROM ORDER_ITEMS;
+```
+
+H2 console access is intended for local development only; do not expose it in production.
+
+## Running locally
+
+1. Open the project root in IntelliJ IDEA.
+2. Confirm your Java version matches the Spring Boot version in `pom.xml`.
+3. Confirm the project includes dependencies for Spring Web, Spring Data JPA, H2, Validation, and Lombok as needed.
+4. Run the Spring Boot main application class, or from the project root run:
+
+```bash
+mvn spring-boot:run
+```
+
+5. Use Postman or another HTTP client to test your implemented controller routes.
+
+## Proposed REST API reference
+
+**Base URL:** `http://localhost:8080`
+
+**Important:** These routes are illustrative conventions. Check your controller `@RequestMapping`, `@GetMapping`, `@PostMapping`, `@PutMapping`, and `@DeleteMapping` annotations for actual URLs and HTTP methods. Request JSON is illustrative and may need to match your DTO field names.
+
+### Product APIs
+
+| Method | Suggested URL | Purpose |
+|---|---|---|
+| POST | `/api/products` | Create product |
+| GET | `/api/products` | List products |
+| GET | `/api/products/{productId}` | Get product |
+| PUT | `/api/products/{productId}` | Update product |
+| DELETE | `/api/products/{productId}` | Delete product |
+
+**POST** `http://localhost:8080/api/products`
+
+```json
+{
+  "productName": "Wireless Mouse",
+  "sku": "MOUSE-001",
+  "description": "Wireless optical mouse",
+  "status": "ACTIVE",
+  "price": 799.00,
+  "quantity": 25
+}
+```
+
+The entity has `productId` generated by the database. `productName` is limited to 100 characters and `description` has a validation maximum of 300 characters. Actual database column length and validation behavior depend on the generated schema and controller validation.
+
+### Inventory APIs
+
+| Method | Suggested URL | Purpose |
+|---|---|---|
+| POST | `/api/inventory` | Create stock record for a product |
+| GET | `/api/inventory/{productId}` | Get stock by product |
+| PUT | `/api/inventory/{productId}` | Update stock |
+
+**POST** `http://localhost:8080/api/inventory`
+
+```json
+{
+  "productId": 1,
+  "quantity": 25
+}
+```
+
+The API should resolve `productId` to a `Product` entity before saving `Inventory`. `updatedAt` is populated by entity lifecycle callbacks; `version` is used for optimistic locking.
+
+### Customer APIs
+
+| Method | Suggested URL | Purpose |
+|---|---|---|
+| POST | `/api/customers` | Create customer |
+| GET | `/api/customers` | List customers |
+| GET | `/api/customers/{customerId}` | Get customer |
+| PUT | `/api/customers/{customerId}` | Update customer |
+| DELETE | `/api/customers/{customerId}` | Delete customer |
+
+**POST** `http://localhost:8080/api/customers`
+
+```json
+{
+  "firstName": "Amit",
+  "lastName": "Sharma",
+  "email": "amit.sharma@example.com",
+  "phoneNumber": "9876543210",
+  "address": "Bengaluru, Karnataka",
+  "status": true
+}
+```
+
+The `email` column is unique; `firstName`, `lastName`, and `email` are non-null. The entity automatically sets `createdAt` and `updatedAt` on insert and updates `updatedAt` on modification.
+
+### Order APIs
+
+| Method | Suggested URL | Purpose |
+|---|---|---|
+| POST | `/api/orders` | Place order |
+| GET | `/api/orders` | List orders |
+| GET | `/api/orders/{orderId}` | Get order |
+| GET | `/api/orders/customer/{customerId}` | Get customer orders |
+| PUT | `/api/orders/{orderId}/status` | Change order status |
+| POST | `/api/orders/{orderId}/cancel` | Cancel order |
+
+**POST** `http://localhost:8080/api/orders`
+
+```json
+{
+  "customerId": 1,
+  "items": [
+    {
+      "productId": 1,
+      "quantity": 2
+    },
+    {
+      "productId": 2,
+      "quantity": 1
+    }
+  ]
+}
+```
+
+This is a **recommended request DTO**, not a direct serialization of the supplied `Order` entity (which calls its collection `orderItems`). The service should look up products, validate stock, derive unit prices, compute subtotals and the order total, and set order-item back-references.
+
+**PUT** `http://localhost:8080/api/orders/1/status`
+
+```json
+{
+  "status": "CONFIRMED"
+}
+```
+
+### Order statuses
+
+The supplied `OrderStatus` enum defines:
+
+- `CREATED`
+- `CONFIRMED`
+- `PROCESSING`
+- `SHIPPED`
+- `READY_FOR_PICKUP`
+- `COMPLETED`
+- `RESERVED`
+- `ROUTED`
+- `CANCELLED`
+- `DELIVERED`
+
+Status transitions and allowed operations must be defined in the service layer; the enum alone does not enforce a workflow.
+
+## Illustrative standard API responses
+
+If your controllers use the project's planned generic `ApiResponse<T>` structure, a **possible** successful product response is:
+
+```json
+{
+  "success": true,
+  "statusCode": 201,
+  "message": "Product created successfully",
+  "data": {
+    "productId": 1,
+    "productName": "Wireless Mouse",
+    "sku": "MOUSE-001",
+    "description": "Wireless optical mouse",
+    "status": "ACTIVE",
+    "price": 799.00,
+    "quantity": 25
+  },
+  "error": []
+}
+```
+
+A **possible** validation error response is:
+
+```json
+{
+  "success": false,
+  "statusCode": 400,
+  "message": "Request validation failed",
+  "data": null,
+  "error": [
+    "Product name is not more than 100 characters."
+  ]
+}
+```
+
+These response bodies are examples only; verify the exact `ApiResponse` field names, status codes, and message constants in your project.
+
+## Recommended development checks
+
+- Ensure controllers accept DTOs rather than directly serializing bidirectional JPA entities; direct serialization may cause recursion or lazy-loading errors.
+- Validate positive prices and quantities at the request layer.
+- Validate customer and product existence when placing orders.
+- Calculate order totals on the server instead of trusting client-supplied totals.
+- Use transactions for order placement and inventory updates.
+- Keep credentials out of Git and disable the H2 console outside development.
+
+## GitHub: commit this README
+
+Save this file as `README.md` at the root of the `retailcore-oms` project, then commit and push it from IntelliJ IDEA (or run):
+
+```bash
+git add README.md
+git commit -m "Document RetailCore setup, H2 and example APIs"
+git push origin master
+```
+
+If your Git branch is named `main`, replace `master` with `main`.
+
+---
+
+**Documentation basis:** User-provided Java entity and enum source files. API paths, DTOs, response JSON, and H2 YAML are documented examples pending verification against the actual controllers and application configuration.
+
