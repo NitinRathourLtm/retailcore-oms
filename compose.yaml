@@ -1,0 +1,9 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: retailcore
+      POSTGRES_USER: retailcore
+      POSTGRES_PASSWORD: retailcore
+    ports:
+      - "5432:5432"
